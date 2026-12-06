@@ -1,12 +1,20 @@
 """Typed configuration for the WhisperLiveKit pipeline."""
 import logging
 import math
+import warnings
 from dataclasses import dataclass, field, fields
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 FUNASR_LANGUAGES = frozenset({"auto", "zh", "yue", "en", "ja", "ko"})
+
+# The MT backends ``TranscriptionEngine`` routes to a path of their own: alignatt
+# over its sidecar, mlx-llm-mt and its hunyuan-mlx alias in process, nllb in
+# process through nllw. Any other name falls through to the nllb branch, so it is
+# not a second spelling for it: neither CLI accepts one, and
+# ``WhisperLiveKitConfig`` rejects one on every path that reaches it.
+TRANSLATION_BACKENDS = ("nllb", "alignatt", "mlx-llm-mt", "hunyuan-mlx")
 
 
 def validate_pause_segmentation_seconds(value: float) -> float:
@@ -46,6 +54,9 @@ class WhisperLiveKitConfig:
     port: int = 8000
     # None = no auth; WLK_API_TOKEN env var applies when unset.
     api_token: Optional[str] = None
+    # Optional JSONL path: records the caption event stream, one line per
+    # event, tagged with the writing session's id (see docs/configuration.md).
+    event_log: Optional[str] = None
     translate_on_complete: bool = False
     diarization: bool = False
     punctuation_split: bool = False
@@ -64,6 +75,13 @@ class WhisperLiveKitConfig:
     mlx_llm_mt_simul_mass_threshold: float = 0.5
     mlx_llm_mt_simul_soft_max_s: float = 4.0
     mlx_llm_mt_simul_hard_max_s: float = 20.0
+
+    # mlx-qwen3-asr backend (pure-MLX qwen3-asr; coexists with mlx-lm on transformers 5.x)
+    mlx_qwen3_asr_model: str = "Qwen/Qwen3-ASR-0.6B"
+    mlx_qwen3_asr_context: str = ""  # hotword bias (space-separated terms)
+    mlx_qwen3_asr_chunk_sec: float = 2.0
+    mlx_qwen3_asr_max_context_sec: float = 30.0
+    mlx_qwen3_asr_finalization_mode: str = "accuracy"
     alignatt_preset: Optional[str] = None
     # quality | balanced | low; see docs/translation-alignatt.md
     alignatt_latency: str = "balanced"
@@ -202,6 +220,13 @@ class WhisperLiveKitConfig:
     nemotron_mlx_asr_att_context: list = field(default_factory=lambda: [56, 6])
 
     def __post_init__(self):
+        if self.translation_backend not in TRANSLATION_BACKENDS:
+            accepted = ", ".join(TRANSLATION_BACKENDS)
+            raise ValueError(
+                f"translation_backend {self.translation_backend!r} is not one of: "
+                f"{accepted}. The engine routes only those names and sends every "
+                "other one down the nllb branch."
+            )
         if (
             isinstance(self.max_concurrent_sessions, bool)
             or not isinstance(self.max_concurrent_sessions, int)
@@ -238,6 +263,14 @@ class WhisperLiveKitConfig:
                 raise ValueError(
                     "sortformer_max_speakers requires diarization_backend=sortformer."
                 )
+        if self.diarization and self.diarization_backend == "diart":
+            warnings.warn(
+                "The diart diarization backend is deprecated and may be removed in a "
+                "future release: Diart 0.9.2 requires NumPy below 2 and Python 3.12 "
+                "or older. Use diarization_backend=sortformer.",
+                FutureWarning,
+                stacklevel=2,
+            )
 
         # .en model suffix forces English for Whisper-family backends.
         if (

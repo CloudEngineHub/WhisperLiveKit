@@ -36,6 +36,23 @@ def _nllw_language_code(language):
     return _NLLW_LANGUAGE_ALIASES.get(lookup_key, normalized)
 
 
+def _nllw_translation_session(translation_model, source_language, target_language):
+    """Build an NLLW session and declare the draft capability it omits itself.
+
+    ``nllw.OnlineTranslation.process()`` returns the stable translation beside a
+    buffered one, and that buffer is TARGET text (the decoder's uncommitted
+    tail), so the session may publish it as a provisional draft. The pinned
+    nllw (0.1.6) sets no ``provides_drafts``, so the declaration belongs here,
+    where every NLLW session is constructed, rather than in the caption loop.
+    Do not copy it to a backend whose buffer holds untranslated source.
+    """
+    from nllw import OnlineTranslation
+
+    session = OnlineTranslation(translation_model, [source_language], [target_language])
+    session.provides_drafts = True
+    return session
+
+
 class TranscriptionEngine:
     _instance = None
     _initialized = False
@@ -169,6 +186,10 @@ class TranscriptionEngine:
                     **transcription_common_params, **qwen3_streaming_params
                 )
                 logger.info("Using Qwen3-ASR streaming (HF Transformers) backend")
+            elif config.backend == "mlx-qwen3-asr":
+                from whisperlivekit.asr_mlx_qwen3 import MlxQwen3ASR
+                self.tokenizer = None
+                self.asr = MlxQwen3ASR(config)
             elif config.backend == "qwen3-vllm":
                 from whisperlivekit.qwen3_vllm_asr import Qwen3VLLMASR
                 self.tokenizer = None
@@ -474,6 +495,9 @@ def online_factory(args, asr, language=None, context=None):
     if backend == "qwen3-streaming":
         from whisperlivekit.qwen3_streaming import Qwen3StreamingOnlineProcessor
         return _ASRTokenNormalizer(Qwen3StreamingOnlineProcessor(asr))
+    if backend == "mlx-qwen3-asr":
+        from whisperlivekit.asr_mlx_qwen3 import MlxQwen3AsrOnlineProcessor
+        return MlxQwen3AsrOnlineProcessor(asr)
     if backend == "qwen3-vllm":
         from whisperlivekit.qwen3_vllm_asr import (
             Qwen3VLLMCausalOnlineProcessor,
@@ -542,7 +566,6 @@ def online_translation_factory(args, translation_model):
     #should be at speaker level in the future:
     #one shared nllb model for all speaker
     #one tokenizer per speaker/language
-    from nllw import OnlineTranslation
     source_language = _nllw_language_code(args.lan)
     target_language = _nllw_language_code(args.target_language)
-    return OnlineTranslation(translation_model, [source_language], [target_language])
+    return _nllw_translation_session(translation_model, source_language, target_language)
