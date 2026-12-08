@@ -36,6 +36,7 @@ from whisperlivekit.timed_objects import (
     Silence,
     State,
     Transcript,
+    is_spaceless_language,
 )
 from whisperlivekit.tokens_alignment import TokensAlignment, resolve_retention_seconds
 from whisperlivekit.translation_processor import close_translation, run_translation
@@ -213,6 +214,8 @@ class AudioProcessor:
                 )
             else:
                 self.translation = online_translation_factory(self.args, models.translation_model)
+            if is_spaceless_language(session_target_language or self.args.target_language):
+                self.tokens_alignment.translation_sep = ""
         elif session_target_language:
             logger.warning(
                 "Session requested target_language=%r but the server was started "
@@ -936,6 +939,10 @@ class AudioProcessor:
         if has_buffer:
             try:
                 await self._drain_diarization_buffer()
+                # Backends with a flush() also diarize the final partial chunk.
+                flush = getattr(self.diarization, "flush", None)
+                if flush is not None:
+                    await self._update_diarization_state(await flush())
             except Exception as e:
                 self._fail_processing(e, stage="Diarization")
         logger.info("Diarization processor task finished.")

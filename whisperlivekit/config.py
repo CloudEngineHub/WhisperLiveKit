@@ -212,12 +212,16 @@ class WhisperLiveKitConfig:
     sortformer_max_speakers: Optional[int] = None
     # Shared by the streaming WebSocket routes within one application/worker.
     max_concurrent_sessions: int = 64
-    # Native /asr receive timeout in seconds; 0 disables. Deepgram keeps its
+    # Native /asr and Wyoming receive timeout in seconds; 0 disables. Deepgram keeps its
     # protocol-specific 30-second timeout and KeepAlive messages.
     session_idle_timeout: float = 60.0
     # Nemotron MLX ASR backend (FastConformer-RNNT transducer via mlx-audio)
     nemotron_mlx_asr_model: str = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
     nemotron_mlx_asr_att_context: list = field(default_factory=lambda: [56, 6])
+    # tcp://HOST:PORT for the Wyoming speech-to-text listener; None disables it.
+    wyoming_uri: Optional[str] = None
+    # Share of max_concurrent_sessions one peer address may hold; 0 disables.
+    max_sessions_per_client: int = 0
 
     def __post_init__(self):
         if self.translation_backend not in TRANSLATION_BACKENDS:
@@ -233,6 +237,12 @@ class WhisperLiveKitConfig:
             or self.max_concurrent_sessions < 1
         ):
             raise ValueError("max_concurrent_sessions must be a positive integer.")
+        if (
+            isinstance(self.max_sessions_per_client, bool)
+            or not isinstance(self.max_sessions_per_client, int)
+            or self.max_sessions_per_client < 0
+        ):
+            raise ValueError("max_sessions_per_client must be a non-negative integer.")
         self.session_idle_timeout = float(self.session_idle_timeout)
         if not math.isfinite(self.session_idle_timeout) or self.session_idle_timeout < 0:
             raise ValueError("session_idle_timeout must be finite and non-negative.")
@@ -259,9 +269,10 @@ class WhisperLiveKitConfig:
                 raise ValueError(
                     "sortformer_max_speakers must be an integer between 1 and 4."
                 )
-            if self.diarization_backend != "sortformer":
+            if self.diarization_backend not in ("sortformer", "mlx-sortformer"):
                 raise ValueError(
-                    "sortformer_max_speakers requires diarization_backend=sortformer."
+                    "sortformer_max_speakers requires diarization_backend=sortformer "
+                    "or mlx-sortformer."
                 )
         if self.diarization and self.diarization_backend == "diart":
             warnings.warn(

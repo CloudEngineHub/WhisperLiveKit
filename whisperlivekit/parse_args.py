@@ -69,7 +69,10 @@ def build_parser():
         type=str,
         default=None,
         dest="sortformer_model_path",
-        help="Path to a local Sortformer .nemo file, a directory containing exactly one .nemo file, or a NeMo/Hugging Face model ID.",
+        help=(
+            "Path to a local Sortformer .nemo file, a directory containing exactly one .nemo file, or a NeMo/Hugging Face model ID. "
+            "With mlx-sortformer: a local MLX model directory or Hugging Face repo."
+        ),
     )
 
     parser.add_argument(
@@ -113,8 +116,8 @@ def build_parser():
         "--diarization-backend",
         type=str,
         default="sortformer",
-        choices=["sortformer", "diart"],
-        help="The diarization backend to use. diart is deprecated; use sortformer.",
+        choices=["sortformer", "diart", "mlx-sortformer"],
+        help="The diarization backend to use. diart is deprecated; use sortformer or mlx-sortformer.",
     )
 
     parser.add_argument(
@@ -302,8 +305,16 @@ def build_parser():
         help="Maximum simultaneous WebSocket sessions per application/worker (default: 64). Excess handshakes are rejected before starting a decoder.",
     )
     parser.add_argument(
+        "--max-sessions-per-client", type=int, default=0,
+        help="Maximum simultaneous WebSocket sessions from one client address per application/worker (default: 0, no per-client limit). Behind a reverse proxy, set --forwarded-allow-ips so the address is the real client.",
+    )
+    parser.add_argument(
         "--session-idle-timeout", type=float, default=60.0,
-        help="Seconds to wait for the next native /asr audio frame (default: 60; 0 disables). Deepgram retains its 30-second timeout and KeepAlive protocol.",
+        help="Seconds to wait for the next native /asr audio frame or Wyoming event (default: 60; 0 disables). Deepgram retains its 30-second timeout and KeepAlive protocol.",
+    )
+    parser.add_argument(
+        "--wyoming-uri", type=str, default=None, dest="wyoming_uri",
+        help="Also serve the Wyoming speech-to-text protocol (Home Assistant, Rhasspy) on this URI, e.g. tcp://127.0.0.1:10300. Wyoming has no authentication. Default: off.",
     )
     parser.add_argument(
         "--cors-origins",
