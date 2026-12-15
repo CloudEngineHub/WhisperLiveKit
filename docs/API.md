@@ -429,12 +429,13 @@ wlk run faster-whisper:base            # Specific backend + model
 wlk run qwen3-vllm-metal:0.6b          # Qwen3-ASR on Apple Silicon
 wlk run qwen3-streaming:0.6b --lan en  # Qwen3-ASR through HF Transformers
 wlk run canary --lan auto              # Canary-1b-v2 through NeMo
+wlk run cohere --lan pl --pcm-input    # Local Cohere Transcribe 2, Polish
 wlk run voxtral --lan fr --port 9000   # Extra server options passed through
 ```
 
 ### `wlk transcribe`
 
-Transcribe audio files offline (no server needed).
+Transcribe audio files offline (no server needed). If a file ends with buffered text but no finalized speech lines, SRT and VTT output use a single cue spanning the file. When timed speech lines exist, only those lines are exported.
 
 ```bash
 wlk transcribe audio.wav                          # Plain text output
@@ -561,8 +562,10 @@ asyncio.run(main())
 
 Both streaming routes share a server-configured session limit (64 per
 application/worker by default). When full, the server rejects the WebSocket
-upgrade with HTTP 403 before creating a processor or decoder. Retry after an
-existing session ends. Native `/asr` also closes with code 1001 after 60 seconds
+upgrade with HTTP 503 before creating a processor or decoder; a client over its
+own share (`--max-sessions-per-client`) gets HTTP 429. Retry after an existing
+session ends. An invalid or missing API token is refused with HTTP 401. With an
+ASGI server that lacks the WebSocket denial extension, all three are HTTP 403. Native `/asr` also closes with code 1001 after 60 seconds
 waiting for its next audio frame by default; ping/pong frames do not reset this
 timer. The settings are documented in [configuration](configuration.md).
 
@@ -752,7 +755,7 @@ All messages after the initial snapshot are diffs.
 | `status`                       | string | Always      | Same as full mode. |
 | `n_lines`                      | int    | Always      | Total number of lines the client should have after applying this diff. Use this to verify sync. |
 | `lines_pruned`                 | int    | Conditional | Number of lines to remove from the **front** of the client's line list. Only present when > 0. |
-| `new_lines`                    | array  | Conditional | Lines to append to the **end** of the client's line list. Only present when there are new lines. |
+| `new_lines`                    | array  | Conditional | New and changed lines. After pruning, they replace everything after the first `n_lines - len(new_lines)` lines of the client's line list. Only present when there are new or changed lines. |
 | `buffer_transcription`         | string | Always      | Replaces the previous buffer value. |
 | `buffer_diarization`           | string | Always      | Replaces the previous buffer value. |
 | `buffer_translation`           | string | Always      | Replaces the previous buffer value. |
@@ -820,11 +823,13 @@ def reconstruct_state(msg, lines):
     if n_pruned > 0:
         del lines[:n_pruned]
 
+    # A line that changed is sent again in new_lines, so drop the old copy.
     new_lines = msg.get("new_lines", [])
+    del lines[msg["n_lines"] - len(new_lines):]
     lines.extend(new_lines)
 
     # Volatile fields are replaced wholesale
-    return {
+    state = {
         "status": msg.get("status", ""),
         "lines": lines[:],
         "buffer_transcription": msg.get("buffer_transcription", ""),
@@ -832,8 +837,13 @@ def reconstruct_state(msg, lines):
         "buffer_translation": msg.get("buffer_translation", ""),
         "translation_error": msg.get("translation_error", ""),
         "remaining_time_transcription": msg.get("remaining_time_transcription", 0),
+        "remaining_time_transcription_processing": msg.get("remaining_time_transcription_processing", 0),
+        "remaining_time_transcription_policy": msg.get("remaining_time_transcription_policy", 0),
         "remaining_time_diarization": msg.get("remaining_time_diarization", 0),
     }
+    if msg.get("error"):
+        state["error"] = msg["error"]
+    return state
 ```
 
 ### Verification
@@ -888,7 +898,7 @@ is isolated per session and limited to 1000 characters.
 - SimulStreaming adds it to a per-session copy of the static prompt, so it does
   not scroll out as audio advances.
 - Whisper, Faster-Whisper, MLX Whisper, OpenAI API, and SimulStreaming support
-  this conditioning. FunASR, Canary, Qwen3, and Voxtral currently do not expose
+  this conditioning. FunASR, Canary, Cohere, Qwen3, and Voxtral currently do not expose
   a compatible prompt slot; requesting context with them returns HTTP 400 or a
   WebSocket error with close code 4400 before audio processing starts.
 
