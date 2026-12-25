@@ -939,19 +939,19 @@ async def _transcribe_files(parsed):
         duration = len(load_audio_pcm(audio_path)) / (16000 * 2)
 
         if parsed.format == "text":
-            results.append(result.committed_text or result.text)
+            results.append(_final_text(result))
         elif parsed.format == "json":
-            results.append(json_module.dumps({"text": result.committed_text or result.text}))
+            results.append(json_module.dumps({"text": _final_text(result)}))
         elif parsed.format == "verbose_json":
-            results.append(json_module.dumps(
-                _format_verbose_json_result(result, duration, parsed.lan),
-                indent=2,
-            ))
+            results.append(_format_verbose_json_result(result, duration, parsed.lan))
         elif parsed.format in ("srt", "vtt"):
             results.append(_format_subtitle(result, parsed.format, duration=duration))
 
     # Output
-    output_text = "\n".join(results)
+    if parsed.format == "verbose_json":
+        output_text = json_module.dumps(results[0] if len(results) == 1 else results, indent=2)
+    else:
+        output_text = "\n".join(results)
     if parsed.output:
         with open(parsed.output, "w") as f:
             f.write(output_text)
@@ -960,11 +960,28 @@ async def _transcribe_files(parsed):
         print(output_text)
 
 
+def _final_text(result) -> str:
+    """Committed text, including words still waiting for a speaker, or the buffered text."""
+    parts = (result.committed_text, result.buffer_diarization.strip())
+    return " ".join(part for part in parts if part) or result.text
+
+
+def _unattributed_segment(result, duration: float) -> tuple[float, float, str] | None:
+    """Words the diarization never covered: they run from the last line to the end."""
+    from whisperlivekit.test_harness import _parse_time
+
+    text = result.buffer_diarization.strip()
+    if not text:
+        return None
+    start = _parse_time(result.lines[-1].get("end", "0:00:00")) if result.lines else 0.0
+    return start, max(start, duration), text
+
+
 def _format_verbose_json_result(result, duration: float, language: str) -> dict:
     """Format CLI verbose_json, with a fallback when no lines were finalized."""
     from whisperlivekit.timed_objects import format_time
 
-    text = result.committed_text or result.text
+    text = _final_text(result)
     segments = [
         {
             "text": line.get("text", ""),
@@ -976,7 +993,16 @@ def _format_verbose_json_result(result, duration: float, language: str) -> dict:
         if line.get("text") and line.get("speaker", 0) != -2
     ]
 
-    if not segments and text.strip():
+    tail = _unattributed_segment(result, duration)
+    if tail:
+        start, end, tail_text = tail
+        segments.append({
+            "text": tail_text,
+            "start": format_time(start),
+            "end": format_time(end),
+            "speaker": None,
+        })
+    elif not segments and text.strip():
         segments.append({
             "text": text.strip(),
             "start": "0:00:00.00",
@@ -1020,12 +1046,19 @@ def _format_subtitle(result, fmt: str, duration: float = 0.0) -> str:
         lines_out.append(line["text"])
         lines_out.append("")
 
+    tail = _unattributed_segment(result, duration)
     # As in verbose_json, a short file may end with text but no finalized lines.
-    if not idx and duration > 0 and result.buffer_transcription.strip():
+    if not tail and not idx and result.buffer_transcription.strip():
+        tail = (0.0, duration, result.buffer_transcription.strip())
+    if tail and idx and tail[0] >= duration:
+        # No time left for a cue of its own: a zero-length one would never show.
+        lines_out[-2] = f"{lines_out[-2]} {tail[2]}"
+    elif tail and duration > 0:
+        start_s, end_s, text = tail
         if fmt == "srt":
-            lines_out.append("1")
-        lines_out.append(f"{_subtitle_timestamp(0, fmt)} --> {_subtitle_timestamp(duration, fmt)}")
-        lines_out.append(result.buffer_transcription.strip())
+            lines_out.append(str(idx + 1))
+        lines_out.append(f"{_subtitle_timestamp(start_s, fmt)} --> {_subtitle_timestamp(end_s, fmt)}")
+        lines_out.append(text)
         lines_out.append("")
 
     return "\n".join(lines_out)
